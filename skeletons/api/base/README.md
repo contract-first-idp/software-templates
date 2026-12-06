@@ -1,7 +1,8 @@
-# ${{ values.api_id }} API
+# ${{ values.api_id }} OpenAPI contract
 
-This repository owns the complete OpenAPI contract in `specification.yaml`. Git is authoritative;
-the Schema Registry contains validated, immutable publications of Git revisions.
+This repository owns the complete OpenAPI contract in `specification.yaml`. The Maven POM publishes
+validated, immutable contract versions to the Schema Registry. Follow the API's provider Component in
+Developer Hub to find the repository for the running service.
 
 ## After Creation
 
@@ -9,8 +10,11 @@ the Schema Registry contains validated, immutable publications of Git revisions.
    in this API repository.
 2. Review and merge the generated **Add API ${{ values.api_id }}** pull request in the parent
    System repository. That separate pull request enables the publication pipeline.
-3. Wait for the publication PipelineRun in `${{ values.buildNamespace }}` to succeed. Verify the
-   commit-SHA version in the Schema Registry before selecting this API in a Component.
+3. Allow GitOps to reconcile the API build. The initial PipelineRun
+   `${{ values.api_id }}-api-initial-*` starts automatically in `${{ values.buildNamespace }}`
+   using the existing source commit. While the run is absent, check GitOps reconciliation of
+   the API build. Once it succeeds, verify the commit-SHA version in the Schema Registry before
+   selecting this API in a Component.
 
 ```sh
 oc -n ${{ values.buildNamespace }} get pipelineruns -l tekton.dev/pipeline=${{ values.api_id }}-api

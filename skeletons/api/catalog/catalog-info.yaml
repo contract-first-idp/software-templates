@@ -2,7 +2,7 @@ apiVersion: backstage.io/v1alpha1
 kind: API
 metadata:
   name: ${{ values.apiId }}
-  title: ${{ values.apiId }}
+  title: ${{ (values.apiId ~ ' OpenAPI contract') | dump | safe }}
   description: ${{ values.description | dump | safe }}
   annotations:
     contract-first-idp.github.io/scm-provider: ${{ values.scmProvider }}

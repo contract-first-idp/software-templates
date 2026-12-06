@@ -3,7 +3,12 @@ kind: Template
 metadata:
   name: openapi-specification-golden-path
   title: OpenAPI Specification Golden Path
-  description: Create an OpenAPI repository and open its publication-enabling PR in the parent System.
+  description: >-
+    Create an OpenAPI contract repository and open its publication-enabling PR in the parent System.
+    A provider Component has its own repository for service implementation.
+    After that PR merges, GitOps starts the initial publication automatically. Allow the
+    build to reconcile and check the initial PipelineRun before changing source. The API ID
+    must be unique among APIs in the default catalog namespace.
   annotations: {backstage-gitea.io/github-compatible: 'true'}
   tags: [contract-first, openapi, api, tekton]
 spec:
@@ -15,6 +20,11 @@ spec:
       properties:
         apiId:
           title: API ID
+          description: >-
+            Choose a descriptive ID, such as music-room-bookings. This becomes the API's
+            name in the default catalog namespace, where API names are shared across Systems.
+            Keep the ID short when the selected System has a long name. The build webhook
+            combines both names in one OpenShift hostname label.
           type: string
           pattern: '^([a-z][a-z0-9]*)(-[a-z0-9]+)*$'
         description: {title: Description, type: string}
@@ -44,6 +54,22 @@ spec:
           type: string
           ui:widget: textarea
   steps:
+    - id: findExistingApi
+      name: Look up the proposed API catalog name
+      action: catalog:fetch
+      input:
+        entityRef: api:default/${{ parameters.apiId }}
+        optional: true
+    - id: requireUnusedApiName
+      name: Validate the API catalog name
+      if: ${{ steps.findExistingApi.output.entity }}
+      action: roadiehq:utils:jsonata
+      input:
+        data:
+          apiId: ${{ parameters.apiId }}
+        expression: >-
+          $assert(false, "The catalog already contains api:default/" & apiId &
+            ". Choose an API ID that is unique across Systems.")
     - id: fetchSystem
       name: Fetch System
       action: catalog:fetch
@@ -58,6 +84,24 @@ spec:
         entityRef: ${{ steps.fetchSystem.output.entity.spec.domain }}
         defaultKind: Domain
         defaultNamespace: default
+    - id: validateBuildWebhook
+      name: Validate the OpenShift build webhook hostname
+      action: roadiehq:utils:jsonata
+      input:
+        data:
+          proposedName: ${{ parameters.apiId }}
+          buildNamespace: ${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}
+        expression: >-
+          (
+            $hostLabel := "el-" & proposedName & "-api-" & buildNamespace;
+            $maximum := 63 - $length("el--api-" & buildNamespace);
+            $assert($maximum > 0, "The build namespace " & buildNamespace &
+              " leaves no room for a API ID in the OpenShift webhook hostname. Choose a shorter System name.");
+            $assert($length($hostLabel) <= 63, "The OpenShift webhook label " & $hostLabel &
+              " exceeds 63 characters. Choose a API ID of at most " & $string($maximum) &
+              " characters for build namespace " & buildNamespace & ".");
+            {"hostLabel": $hostLabel}
+          )
     - id: fetchTarget
       name: Fetch platform target
       action: catalog:fetch
@@ -146,7 +190,7 @@ spec:
         sourcePath: api-repo
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.apiId }}-api
         description: >-
-          ${{ ('OpenAPI specification and publication source. ' ~ parameters.description) | truncate(350, true, "") }}
+          ${{ ('OpenAPI contract and publication only. Provider Components own service source. ' ~ parameters.description) | truncate(350, true, "") }}
         defaultBranch: main
         repoVisibility: public
         protectDefaultBranch: true
@@ -167,7 +211,7 @@ spec:
       action: github:webhook
       input:
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.apiId }}-api
-        webhookUrl: https://el-${{ parameters.apiId }}-api-${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}.${{ steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain }}
+        webhookUrl: https://${{ steps.validateBuildWebhook.output.result.hostLabel }}.${{ steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain }}
         events: ${{ ['push', 'create'] if steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-provider'] == 'gitea' else ['push'] }}
         active: true
         contentType: json
@@ -181,7 +225,11 @@ spec:
         title: Add API ${{ parameters.apiId }}
         description: >-
           Enable publication for this API. If the API started as a draft, merge its authored
-          contract in the API repository first. Domain policy selects the build environment.
+          contract in the API repository first. GitOps starts the initial publication after this
+          PR merges, once the API build is reconciled. Check for a PipelineRun named
+          `${{ parameters.apiId }}-api-initial-*` in namespace
+          `${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}`.
+          The initial run uses the existing API source commit.
         sourcePath: system-pr
         createWhenEmpty: false
   output:
@@ -189,7 +237,7 @@ spec:
       - title: Publish the authored contract
         content: |
           When the authored contract is on the API repository's main branch, merge the System pull request.
-          Look for a PipelineRun starting with `${{ parameters.apiId }}-api-initial-` in namespace
+          GitOps starts the first publication automatically after the build reconciles. Look for a PipelineRun starting with `${{ parameters.apiId }}-api-initial-` in namespace
           `${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}`.
           In the Component golden path, select the version that succeeded in Apicurio.
     links:

@@ -48,12 +48,14 @@ test('API skeleton renders valid XML and catalog YAML', async () => {
     expect(pom).toContain('<clientId>${env.APICURIO_CLIENT_ID}</clientId>');
     expect(pom).toContain('<clientSecret>${env.APICURIO_CLIENT_SECRET}</clientSecret>');
     const readme = await fs.readFile(path.join(destination, 'base/README.md'), 'utf8');
+    expect(readme).toContain("Follow the API's provider Component in");
     expect(readme).toContain('`checks/ruleset.yaml` from `https://scm.example/governance/rules.git`');
     expect(readme).toContain('`0123456789abcdef0123456789abcdef01234567`');
     expect(readme).toContain('application/hal+json');
     expect(readme).toContain('oc -n orders-build get pipelineruns -l tekton.dev/pipeline=orders-api');
     const catalog = YAML.parse(await fs.readFile(
       path.join(destination, 'catalog/catalog-info.yaml'), 'utf8'));
+    expect(catalog.metadata.title).toBe('orders OpenAPI contract');
     expect(catalog.metadata.annotations).toMatchObject({
       'contract-first-idp.github.io/scm-provider': 'github',
       'contract-first-idp.github.io/build-namespace': 'orders-build',

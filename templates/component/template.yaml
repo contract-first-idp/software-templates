@@ -4,8 +4,10 @@ metadata:
   name: component-golden-path
   title: Component Golden Path
   description: >-
-    Scaffold a Tekton-built Component. To provide a published API, set implementsApi to true and supply apiRef,
-    providedApiVersion and an implementationProfile, such as quarkus-camel-openapi.
+    Scaffold a Tekton-built Component. Supply componentName, description, systemRef, implementationProfile,
+    and implementsApi. For a Quarkus Camel provider, set implementationProfile to quarkus-camel-openapi
+    and implementsApi to true, and supply apiRef and providedApiVersion for the published contract.
+    The Component name must be unique among Components in the default catalog namespace.
   annotations:
     backstage-gitea.io/github-compatible: 'true'
   tags: [contract-first, api, component, tekton]
@@ -18,7 +20,13 @@ spec:
       properties:
         componentName:
           title: Component name
-          description: Choose a workload name such as case-service. The platform reserves the -api suffix for API publication resources.
+          description: >-
+            Choose a workload name such as case-service. The platform reserves the -api suffix
+            for API publication resources.
+            This also becomes the Component's name in the default catalog namespace,
+            where Component names are shared across Systems.
+            Keep the name short when the selected System has a long name. The build webhook
+            combines both names in one OpenShift hostname label.
           type: string
           pattern: '^(?!.*-api$)([a-z][a-z0-9]*)(-[a-z0-9]+)*$'
         description: {title: Description, type: string}
@@ -112,6 +120,22 @@ spec:
               required: [apiRef, providedApiVersion]
             - properties: {implementsApi: {const: false}}
   steps:
+    - id: findExistingComponent
+      name: Look up the proposed Component catalog name
+      action: catalog:fetch
+      input:
+        entityRef: component:default/${{ parameters.componentName }}
+        optional: true
+    - id: requireUnusedComponentName
+      name: Validate the Component catalog name
+      if: ${{ steps.findExistingComponent.output.entity }}
+      action: roadiehq:utils:jsonata
+      input:
+        data:
+          componentName: ${{ parameters.componentName }}
+        expression: >-
+          $assert(false, "The catalog already contains component:default/" & componentName &
+            ". Choose a Component name that is unique across Systems.")
     - id: fetchSystem
       name: Fetch parent System
       action: catalog:fetch
@@ -126,6 +150,24 @@ spec:
         entityRef: ${{ steps.fetchSystem.output.entity.spec.domain }}
         defaultKind: Domain
         defaultNamespace: default
+    - id: validateBuildWebhook
+      name: Validate the OpenShift build webhook hostname
+      action: roadiehq:utils:jsonata
+      input:
+        data:
+          proposedName: ${{ parameters.componentName }}
+          buildNamespace: ${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}
+        expression: >-
+          (
+            $hostLabel := "el-" & proposedName & "-" & buildNamespace;
+            $maximum := 63 - $length("el--" & buildNamespace);
+            $assert($maximum > 0, "The build namespace " & buildNamespace &
+              " leaves no room for a Component name in the OpenShift webhook hostname. Choose a shorter System name.");
+            $assert($length($hostLabel) <= 63, "The OpenShift webhook label " & $hostLabel &
+              " exceeds 63 characters. Choose a Component name of at most " & $string($maximum) &
+              " characters for build namespace " & buildNamespace & ".");
+            {"hostLabel": $hostLabel}
+          )
     - id: fetchTarget
       name: Fetch platform target
       action: catalog:fetch
@@ -358,6 +400,7 @@ spec:
           systemRef: ${{ parameters.systemRef }}
           implementationProfile: ${{ parameters.implementationProfile }}
           buildProfile: ${{ steps.resolveBuildProfile.output.result }}
+          folder_java_package: ${{ steps.fetchSystem.output.entity.spec.groupId | replace('.', '/') }}/${{ parameters.componentName | replace('-', '') }}
           implementsApi: ${{ parameters.implementsApi }}
           apiRef: ${{ parameters.apiRef if parameters.implementsApi else null }}
           schemaRegistryApiUrl: ${{ steps.fetchTarget.output.entity.spec.platform.schemaRegistry.apiUrl }}
@@ -420,7 +463,7 @@ spec:
       action: github:webhook
       input:
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.componentName }}-service
-        webhookUrl: https://el-${{ parameters.componentName }}-${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}.${{ steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain }}
+        webhookUrl: https://${{ steps.validateBuildWebhook.output.result.hostLabel }}.${{ steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain }}
         events: ${{ ['push', 'create'] if steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-provider'] == 'gitea' else ['push'] }}
         active: true
         contentType: json

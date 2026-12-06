@@ -43,6 +43,10 @@ test('Component connects API resolution to implementation and desired-state rend
   ]) expect(step(id)).toBeDefined();
   expect(step('resolveBuildProfile').action).toBe('roadiehq:utils:jsonata');
   expect(step('resolveApiMetadata').action).toBe('roadiehq:utils:jsonata');
+
+  const implementationPath = step('renderImplementation').input.values.folder_java_package;
+  expect(implementationPath).toEqual(expect.any(String));
+  expect(step('renderBase').input.values.folder_java_package).toBe(implementationPath);
 });
 
 test('provided and consumed API pickers require OpenAPI entities', () => {
@@ -341,4 +345,43 @@ test('Java Camel provider generates handlers and selects an HTTP probe where app
   await expect(expression.evaluate({paths: {}})).resolves.toEqual({operations: [], probe: null});
   expect(step('renderImplementation').input.values.provided_operations)
     .toContain('steps.discoverProvidedOperations.output.result.operations');
+});
+
+test('the build webhook accepts a 63-character label and rejects longer combinations before provisioning', async () => {
+  const steps = template.spec.steps;
+  const validation = steps.find(step => step.id === 'validateBuildWebhook');
+  const buildNamespace = 'neighborhood-mural-supply-requests-dev';
+  const limit = 63 - `el--${buildNamespace}`.length;
+  const proposedName = 'a'.repeat(limit);
+  const expression = jsonata(validation.input.expression);
+
+  expect(validation.action).toBe('roadiehq:utils:jsonata');
+  expect(steps.indexOf(validation)).toBeLessThan(steps.findIndex(step => step.id === 'publish'));
+  expect(steps.find(step => step.id === 'webhook').input.webhookUrl)
+    .toMatch(/^https:\/\/\$\{\{ steps\.validateBuildWebhook\.output\.result\.hostLabel \}\}/);
+  const result = await expression.evaluate({proposedName, buildNamespace});
+  expect(result.hostLabel).toBe(`el-${proposedName}-${buildNamespace}`);
+  expect(result.hostLabel).toHaveLength(63);
+  await expect(expression.evaluate({proposedName: 'mural-supply-requests-worker', buildNamespace})).rejects.toMatchObject({
+    message: expect.stringContaining(`at most ${limit} characters`),
+  });
+  await expect(expression.evaluate({proposedName: 'a', buildNamespace: 'a'.repeat(63)})).rejects.toMatchObject({
+    message: expect.stringContaining('Choose a shorter System name'),
+  });
+});
+
+test('an existing Component catalog name is rejected before repository provisioning', async () => {
+  const steps = template.spec.steps;
+  const lookup = steps.find(step => step.id === 'findExistingComponent');
+  const validation = steps.find(step => step.id === 'requireUnusedComponentName');
+  expect(lookup).toMatchObject({
+    action: 'catalog:fetch',
+    input: {entityRef: 'component:default/${{ parameters.componentName }}', optional: true},
+  });
+  expect(validation.if).toBe('${{ steps.findExistingComponent.output.entity }}');
+  expect(steps.indexOf(validation)).toBeGreaterThan(steps.indexOf(lookup));
+  expect(steps.indexOf(validation)).toBeLessThan(steps.findIndex(step => step.id === 'publish'));
+  await expect(jsonata(validation.input.expression).evaluate({componentName: 'provider'})).rejects.toMatchObject({
+    message: expect.stringContaining('component:default/provider'),
+  });
 });

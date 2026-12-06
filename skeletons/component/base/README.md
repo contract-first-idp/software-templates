@@ -92,13 +92,14 @@ Run `mvn initialize` to inspect the selected Registry contract under
 `target/generated-resources/openapi`. Keep the generated `rest().openApi()` route. Camel uses the
 contract for the HTTP method and path and looks up the handler at `direct:<operationId>`.
 
-`ApiRoute.java` contains the starter handlers. Each returns HTTP 501 with its operation ID until
+[`ApiRoute.java`](src/main/java/${{ values.folder_java_package }}/ApiRoute.java) contains the starter handlers. Each returns HTTP 501 with its operation ID until
 you replace the body with business logic. Camel fails startup when a contract operation has no
 matching handler. Start by editing the corresponding `from("direct:<operationId>")` route and
 replace the starter test expectation with an assertion for the intended behavior.
 
 `ApiRoute` keeps JSON binding on for success and error bodies and preserves the response media
-type set by the operation. Return a Java record, generated model, or map as the body. A string
+type set by the operation. Declare request and response records in the implementation package
+or use maps. Maven retrieves the contract for Camel to route requests. A string
 containing JSON is encoded as a JSON string under this binding mode. For a creation operation
 whose contract declares `201`, HAL, and a `Location` header, the route could contain the following
 (using `org.apache.camel.Exchange` and `java.util.Map`). Use your own operation ID and values.
@@ -116,7 +117,8 @@ For a declared `application/problem+json` error, set the contract's status and m
 return a structured Java body with the declared fields. For `204`, set the status and use
 `.setBody(constant(null))` so the wire body is empty.
 
-Use `RuntimeTest` to exercise the actual HTTP interface through `@TestHTTPResource` and the JDK
+Use [`RuntimeTest.java`](src/test/java/${{ values.folder_java_package }}/RuntimeTest.java) to
+exercise the actual HTTP interface through `@TestHTTPResource` and the JDK
 `HttpClient`. The scaffold includes an HTTP-to-operation test for a GET on a root-mounted contract
 when available. For other contracts, add a test with the HTTP method, deployed base path, and
 a representative request from the contract. Assert the status, media type, and declared headers. Parse JSON into a tree
