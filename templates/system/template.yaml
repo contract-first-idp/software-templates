@@ -38,6 +38,15 @@ spec:
         entityRef: ${{ steps.fetchDomain.output.entity.spec.platformTarget }}
         defaultKind: Resource
         defaultNamespace: default
+    - id: repositoryPolicy
+      name: Read trusted System repository policy
+      action: roadiehq:utils:jsonata
+      input:
+        data:
+          target: ${{ steps.fetchTarget.output.entity }}
+        expression: >-
+          $exists(target.spec.platform.build.developmentGitOpsPublisherTeams)
+            ? target.spec.platform.build.developmentGitOpsPublisherTeams : []
     - id: renderBase
       name: Render System repository
       action: fetch:template
@@ -79,6 +88,8 @@ spec:
         protectDefaultBranch: true
         requiredApprovingReviewCount: 0
         protectEnforceAdmins: true
+        bypassPullRequestAllowances:
+          teams: ${{ steps.repositoryPolicy.output.result }}
         collaborators:
           - {team: domain-maintainers, access: maintain}
           - {team: domain-contributors, access: push}
@@ -94,6 +105,7 @@ spec:
         contentType: json
         insecureSsl: false
     - id: applicationSetWebhook
+      if: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-provider'] != 'gitea' }}
       name: Notify ApplicationSet on System changes
       action: github:webhook
       input:
@@ -108,6 +120,7 @@ spec:
       action: catalog:register
       input:
         repoContentsUrl: ${{ steps.publish.output.repoContentsUrl }}
+        catalogInfoPath: catalog-info.yaml
     - id: domainPr
       name: Open build-environment activation pull request
       action: publish:github:pull-request

@@ -5,9 +5,16 @@ the Schema Registry contains validated, immutable publications of Git revisions.
 
 ## After Creation
 
-1. Review and merge the API pull request in the parent System repository.
-2. Wait for the API Application and initial publication PipelineRun to succeed.
-3. Verify the commit-SHA version in the Schema Registry before selecting this API in a Component.
+1. If you started with a draft, merge the reviewed `specification.yaml` with the real operations
+   in this API repository.
+2. Review and merge the generated **Add API ${{ values.api_id }}** pull request in the parent
+   System repository. That separate pull request enables the publication pipeline.
+3. Wait for the publication PipelineRun in `${{ values.buildNamespace }}` to succeed. Verify the
+   commit-SHA version in the Schema Registry before selecting this API in a Component.
+
+```sh
+oc -n ${{ values.buildNamespace }} get pipelineruns -l tekton.dev/pipeline=${{ values.api_id }}-api
+```
 
 An API is consumable only after its initial publication succeeds. Components do not fall back to
 Git or catalog content when the selected Registry artifact is absent.
@@ -39,13 +46,51 @@ release.
 
 ## Contract
 
-The repository was created from either an uploaded, self-contained OpenAPI YAML or JSON document,
-or the golden path's minimal OpenAPI 3.1 scaffold. The golden path preserves uploaded content.
+The golden path preserves the self-contained OpenAPI YAML or JSON you supplied. When both document
+inputs are empty, it starts a minimal OpenAPI 3.1 scaffold.
 Spectral validates structure, metadata, operation identifiers, and platform governance before
 publication.
 
 Internal `#/...` references are supported. Relative references to files outside
 `specification.yaml` are not.
+
+### Validate the contract before opening a PR
+
+{%- if values.spectralRules and values.spectralRules.repositoryUrl %}
+Use `${{ values.spectralRules.path }}` from `${{ values.spectralRules.repositoryUrl }}` at
+`${{ values.spectralRules.revision }}`. Those are the same inputs as the publication pipeline.
+{%- else %}
+Get the ruleset and revision configured for the System's API publication pipeline.
+{%- endif %}
+Use the CLI version from the shared Spectral task. For its default version, run this in the API
+checkout after downloading the pinned ruleset to `ruleset.yaml`.
+
+```sh
+npx --yes @stoplight/spectral-cli@6.15.0 lint --ruleset ./ruleset.yaml specification.yaml
+```
+
+Retain the lint exit status. Fix errors on the exact file you intend to commit. Under the default
+rules, `adidas-oas3-response-success-hal` requires `application/hal+json` on a creation response
+that returns a document. Declare `Location` alongside the response type when a creation returns
+the new resource URI. A `204` response has no `content` entry.
+
+```yaml
+responses:
+  '201':
+    description: Item created
+    headers:
+      Location:
+        schema:
+          type: string
+    content:
+      application/hal+json:
+        schema:
+          type: object
+```
+
+After validating, commit `specification.yaml` and open a normal contract PR. A draft scaffold can
+pass the publication pipeline before operations have been authored. When selecting an API for a
+provider, use the published SHA or release containing the actual operations.
 
 ## Registry Coordinates
 

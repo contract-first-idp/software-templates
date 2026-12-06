@@ -3,7 +3,7 @@ kind: System
 metadata:
   name: ${{ values.systemName }}
   title: ${{ values.systemName }}
-  description: ${{ values.description }}
+  description: ${{ values.description | dump | safe }}
   annotations:
     contract-first-idp.github.io/scm-provider: ${{ values.scmProvider }}
     contract-first-idp.github.io/scm-host: ${{ values.scmHost }}

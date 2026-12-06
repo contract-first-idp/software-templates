@@ -3,7 +3,9 @@ kind: Template
 metadata:
   name: component-golden-path
   title: Component Golden Path
-  description: Create a complete Tekton-built Component repository.
+  description: >-
+    Scaffold a Tekton-built Component. To provide a published API, set implementsApi to true and supply apiRef,
+    providedApiVersion and an implementationProfile, such as quarkus-camel-openapi.
   annotations:
     backstage-gitea.io/github-compatible: 'true'
   tags: [contract-first, api, component, tekton]
@@ -16,8 +18,9 @@ spec:
       properties:
         componentName:
           title: Component name
+          description: Choose a workload name such as case-service. The platform reserves the -api suffix for API publication resources.
           type: string
-          pattern: '^([a-z][a-z0-9]*)(-[a-z0-9]+)*$'
+          pattern: '^(?!.*-api$)([a-z][a-z0-9]*)(-[a-z0-9]+)*$'
         description: {title: Description, type: string}
         systemRef:
           title: System
@@ -76,11 +79,11 @@ spec:
                   enum: [quarkus-camel-openapi, quarkus-camel-openapi-yaml]
                 quarkusBuildTarget:
                   title: Quarkus build target
+                  description: Defaults to JVM when omitted. Select Native executable to build a native image.
                   type: string
                   default: jvm
                   enum: [jvm, native]
                   enumNames: [JVM (Recommended), Native executable]
-              required: [quarkusBuildTarget]
             - properties:
                 implementationProfile:
                   enum: [spring-boot-camel-openapi, spring-boot-openapi, nodejs-openapi]
@@ -90,6 +93,7 @@ spec:
                 implementsApi: {const: true}
                 apiRef:
                   title: Provided API
+                  description: The single provided API's catalog reference, such as api:default/orders.
                   type: string
                   ui:field: EntityPicker
                   ui:options:
@@ -99,7 +103,9 @@ spec:
                         spec.type: openapi
                 providedApiVersion:
                   title: Provided API contract version
-                  description: Use latest only when accepting a floating contract; prefer a release such as v2.1.3 or an exact 40-character Git SHA.
+                  description: >-
+                    The API must already be published in Apicurio. Verify its publication PipelineRun and enter the
+                    published commit SHA or release (for example v2.1.3). Choose latest only for a floating contract.
                   type: string
                   default: latest
                   pattern: '^(latest|v[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?|[0-9a-fA-F]{40})$'
@@ -152,7 +158,7 @@ spec:
         entityRef: ${{ parameters.apiRef }}
     - id: fetchConsumedApis
       name: Fetch consumed API metadata
-      each: ${{ parameters.consumedApis }}
+      each: ${{ parameters.consumedApis or [] }}
       action: catalog:fetch
       input:
         entityRef: ${{ each.value.apiRef }}
@@ -163,10 +169,10 @@ spec:
       action: roadiehq:utils:jsonata
       input:
         data:
-          providedEntity: ${{ steps.fetchApi.output.entity if parameters.implementsApi else null }}
-          providedVersion: ${{ parameters.providedApiVersion if parameters.implementsApi else null }}
-          consumedEntities: ${{ steps.fetchConsumedApis.output.entity if parameters.consumedApis | length > 0 else [] }}
-          consumedSelections: ${{ parameters.consumedApis }}
+          providedEntity: ${{ steps.fetchApi.output.entity }}
+          providedVersion: ${{ parameters.providedApiVersion }}
+          consumedEntities: ${{ steps.fetchConsumedApis.output.entity }}
+          consumedSelections: ${{ parameters.consumedApis or [] }}
           schemaRegistryApiUrl: ${{ steps.fetchTarget.output.entity.spec.platform.schemaRegistry.apiUrl }}
         expression: >-
           (
@@ -187,15 +193,15 @@ spec:
                 "registry_group_id": $group,
                 "registry_artifact_id": $artifact,
                 "contract_file": ($consumed ? $namespace & "-" : "") & $name & "-api.yaml",
-                "version": $version
+                "version": $version,
+                "content_url": $base & "/groups/" & $encodeUrlComponent($group) &
+                  "/artifacts/" & $encodeUrlComponent($artifact) & "/versions/" &
+                  $encodeUrlComponent($selector) & "/content"
               };
               $consumed ? $merge([$common, {
                 "namespace": $namespace,
                 "alias": $namespace & "-" & $name,
-                "registry_version_selector": $selector,
-                "content_url": $base & "/groups/" & $encodeUrlComponent($group) &
-                  "/artifacts/" & $encodeUrlComponent($artifact) & "/versions/" &
-                  $encodeUrlComponent($selector) & "/content"
+                "registry_version_selector": $selector
               }]) : $common
             )};
             $provided := providedEntity
@@ -209,6 +215,59 @@ spec:
                 $metadata($pair[0], $pair[1].version, true)
               })];
             {"provided_api": $provided, "consumed_apis": $consumed}
+          )
+    - id: verifyProvidedContract
+      name: Verify the published provided API version
+      if: ${{ parameters.implementsApi }}
+      action: fetch:plain:file
+      input:
+        url: ${{ steps.resolveApiMetadata.output.result.provided_api.content_url }}
+        targetPath: provided-contract-check/specification.yaml
+    - id: verifyProvidedInterface
+      name: Verify the provided API contains an interface
+      if: ${{ parameters.implementsApi }}
+      action: roadiehq:utils:jsonata:yaml:transform
+      input:
+        path: provided-contract-check/specification.yaml
+        expression: >-
+          (
+            $assert($count($keys(paths)) + $count($keys(webhooks)) > 0,
+              "The selected OpenAPI version has no paths or webhooks. Publish the authored API and select that version.");
+            true
+          )
+    - id: parseProvidedContract
+      name: Parse the selected contract for Java Camel generation
+      if: ${{ parameters.implementsApi and parameters.implementationProfile == 'quarkus-camel-openapi' }}
+      action: roadiehq:utils:fs:parse
+      input:
+        path: provided-contract-check/specification.yaml
+        parser: yaml
+    - id: discoverProvidedOperations
+      name: Discover operations for the Java Camel provider
+      if: ${{ parameters.implementsApi and parameters.implementationProfile == 'quarkus-camel-openapi' }}
+      action: roadiehq:utils:jsonata
+      input:
+        data: ${{ steps.parseProvidedContract.output.content }}
+        expression: >-
+          (
+            $methods := ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+            $paths := $type(paths) = "object" ? paths : {};
+            $operations := $reduce([$keys($paths)], function($all, $path) {(
+              $item := $lookup($paths, $path);
+              $found := $map($methods, function($method) {(
+                $operation := $lookup($item, $method);
+                $id := $operation.operationId;
+                $type($operation) = "object" and $type($id) = "string" and $trim($id) != ""
+                  ? {"operation_id": $id, "method": $method, "path": $path}
+                  : undefined
+              )});
+              $append($all, $found)
+            )}, []);
+            $url := servers[0].url;
+            $root := $not($exists($url)) or $url = "/" or $exists($match($url, /^https?:\/\/[^\/?#]+\/?$/));
+            $probe := $operations[method = "get"][0];
+            {"operations": $operations, "probe": $root and $exists($probe)
+              ? $merge([$probe, {"path": $replace($probe.path, /\{[^{}]+\}/, "example")}]) : null}
           )
     - id: fetchConsumedContracts
       name: Fetch consumed API contracts from Apicurio
@@ -230,7 +289,7 @@ spec:
       input:
         data:
           apis: ${{ steps.resolveApiMetadata.output.result.consumed_apis }}
-          parsedContracts: ${{ steps.parseConsumedContracts.output.content if parameters.consumedApis | length > 0 else [] }}
+          parsedContracts: ${{ steps.parseConsumedContracts.output.content }}
         expression: >-
           (
             $apis := $type(apis) = "array" ? apis : $type(apis) = "object" ? [apis] : [];
@@ -281,6 +340,8 @@ spec:
           folder_java_package: ${{ steps.fetchSystem.output.entity.spec.groupId | replace('.', '/') }}/${{ parameters.componentName | replace('-', '') }}
           schema_registry_api_url: ${{ steps.fetchTarget.output.entity.spec.platform.schemaRegistry.apiUrl }}
           provided_api: ${{ steps.resolveApiMetadata.output.result.provided_api }}
+          provided_operations: ${{ steps.discoverProvidedOperations.output.result.operations or [] }}
+          provided_probe: ${{ steps.discoverProvidedOperations.output.result.probe or null }}
           consumed_apis: ${{ steps.discoverConsumedOperations.output.result.consumed_apis }}
     - id: renderBase
       name: Render Component metadata
@@ -290,6 +351,8 @@ spec:
         targetPath: component-repo
         values:
           componentName: ${{ parameters.componentName }}
+          buildEnvironment: ${{ steps.fetchDomain.output.entity.spec.environments.build }}
+          buildNamespace: ${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}
           description: ${{ parameters.description }}
           owner: group:default/domain-maintainers
           systemRef: ${{ parameters.systemRef }}
@@ -335,7 +398,8 @@ spec:
       input:
         sourcePath: component-repo
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.componentName }}-service
-        description: ${{ parameters.description }}
+        description: >-
+          ${{ ('Application implementation source. ' ~ parameters.description) | truncate(350, true, "") }}
         defaultBranch: main
         repoVisibility: public
         protectDefaultBranch: true
@@ -350,13 +414,14 @@ spec:
       action: catalog:register
       input:
         repoContentsUrl: ${{ steps.publish.output.repoContentsUrl }}
+        catalogInfoPath: catalog-info.yaml
     - id: webhook
       name: Create Tekton webhook
       action: github:webhook
       input:
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.componentName }}-service
         webhookUrl: https://el-${{ parameters.componentName }}-${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}.${{ steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain }}
-        events: [push]
+        events: ${{ ['push', 'create'] if steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-provider'] == 'gitea' else ['push'] }}
         active: true
         contentType: json
         insecureSsl: false
@@ -371,6 +436,13 @@ spec:
         sourcePath: system-pr
         createWhenEmpty: false
   output:
+    text:
+      - title: OpenShift runtime
+        content: |
+          After the System wiring pull request merges, look for Deployment and Route `${{ parameters.componentName }}`
+          in namespace `${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}`.
+          Check the ready Deployment's `contract-first-idp.github.io/source-revision` annotation and image digest.
+          Use the admitted Route's HTTPS host to test that revision.
     links:
       - title: Component repository
         url: ${{ steps.publish.output.remoteUrl }}

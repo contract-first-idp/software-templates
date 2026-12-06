@@ -1,0 +1,35 @@
+openapi: 3.0.3
+info:
+  title: Response binding fixture
+  version: 1.0.0
+paths:
+  /items:
+    post:
+      operationId: createItem
+      responses:
+        '201':
+          description: Item created
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/hal+json:
+              schema:
+                type: object
+  /items/missing:
+    get:
+      operationId: getMissingItem
+      responses:
+        '404':
+          description: Item does not exist
+          content:
+            application/problem+json:
+              schema:
+                type: object
+  /items/example:
+    delete:
+      operationId: removeItem
+      responses:
+        '204':
+          description: Item deleted

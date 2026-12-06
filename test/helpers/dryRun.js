@@ -219,23 +219,35 @@ function rewriteCompatibleActions(template) {
   };
 }
 
-function applyRegistryFixtureOverrides(template, fixtureContents) {
-  if (!fixtureContents || Object.keys(fixtureContents).length === 0) return template;
+function applyRegistryFixtureOverrides(template, consumed, provided) {
+  if ((!consumed || Object.keys(consumed).length === 0) && !provided) return template;
   return {
     ...template,
     spec: {
       ...template.spec,
-      steps: (template.spec.steps || []).map(step => step.id === 'fetchConsumedContracts'
-        ? {
+      steps: (template.spec.steps || []).map(step => {
+        if (step.id === 'verifyProvidedContract' && provided) {
+          return {
+            ...step,
+            action: 'roadiehq:utils:fs:write',
+            input: {
+              path: step.input.targetPath,
+              content: '${{ parameters.__providedRegistryFixture }}',
+              preserveFormatting: true,
+            },
+          };
+        }
+        if (step.id !== 'fetchConsumedContracts' || !consumed) return step;
+        return {
           ...step,
           action: 'roadiehq:utils:fs:write',
           input: {
-            path: 'consumed-contracts/${{ each.key }}-${{ each.value.contract_file }}',
+            path: step.input.targetPath,
             content: '${{ parameters.__registryFixtures[each.key] }}',
             preserveFormatting: true,
           },
-        }
-        : step),
+        };
+      }),
     },
   };
 }
@@ -394,6 +406,7 @@ async function runDryRun({
   domainContractPath,
   dependencyContentOverrides,
   registryContentFixtures,
+  providedRegistryFixture,
 }) {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const resolvedTemplatePath = resolveTemplatePath(templatePath, resolvedRepoRoot);
@@ -451,12 +464,17 @@ async function runDryRun({
     }
   }
 
+  if (providedRegistryFixture) {
+    values.__providedRegistryFixture = await readFile(path.resolve(resolvedRepoRoot, providedRegistryFixture), 'utf8');
+  }
+
   const parsedTemplate = await loadTemplateObject(resolvedTemplatePath);
   const template = applyRegistryFixtureOverrides(await applyLocalDomainContract(rewriteCompatibleActions(
     rewriteRelativeUrls(parsedTemplate, {
       templateDirFromRepoRoot,
     }),
-  ), resolvedRepoRoot, values, domainContractPath), values.__registryFixtures);
+  ), resolvedRepoRoot, values, domainContractPath),
+  values.__registryFixtures, values.__providedRegistryFixture);
   const directoryContents = await loadDependencyContents(
     resolvedRepoRoot,
     collectTemplateDependencies(template, values),
