@@ -3,7 +3,12 @@ kind: Template
 metadata:
   name: openapi-specification-golden-path
   title: OpenAPI Specification Golden Path
-  description: Create an independently governed OpenAPI contract.
+  description: >-
+    Create an OpenAPI contract repository and open its publication-enabling PR in the parent System.
+    A provider Component has its own repository for service implementation.
+    After that PR merges, GitOps starts the initial publication automatically. Allow the
+    build to reconcile and check the initial PipelineRun before changing source. The API ID
+    must be unique among APIs in the default catalog namespace.
   annotations: {backstage-gitea.io/github-compatible: 'true'}
   tags: [contract-first, openapi, api, tekton]
 spec:
@@ -15,6 +20,11 @@ spec:
       properties:
         apiId:
           title: API ID
+          description: >-
+            Choose a descriptive ID, such as music-room-bookings. This becomes the API's
+            name in the default catalog namespace, where API names are shared across Systems.
+            Keep the ID short when the selected System has a long name. The build webhook
+            combines both names in one OpenShift hostname label.
           type: string
           pattern: '^([a-z][a-z0-9]*)(-[a-z0-9]+)*$'
         description: {title: Description, type: string}
@@ -27,12 +37,39 @@ spec:
             catalogFilter: [{kind: System}]
         specificationFile:
           title: OpenAPI document (optional)
-          description: Upload a self-contained OpenAPI YAML or JSON document, or leave blank to start with a fresh OpenAPI 3.1 scaffold.
+          description: >-
+            Upload a self-contained OpenAPI YAML or JSON document. Validate it first with the Spectral
+            ruleset configured for the selected System's API publication pipeline. If the rules require
+            HAL for a creation response, declare application/hal+json for that response. Use the file
+            upload or paste text below. Leave both blank to start with an empty OpenAPI 3.1 scaffold.
           type: string
           format: data-url
           ui:options:
             accept: .yaml,.yml,.json
+        specificationText:
+          title: Paste OpenAPI document (optional)
+          description: >-
+            Supply the self-contained OpenAPI YAML or JSON as plain text. For headless requests,
+            use this field to submit the document directly. Use one document input.
+          type: string
+          ui:widget: textarea
   steps:
+    - id: findExistingApi
+      name: Look up the proposed API catalog name
+      action: catalog:fetch
+      input:
+        entityRef: api:default/${{ parameters.apiId }}
+        optional: true
+    - id: requireUnusedApiName
+      name: Validate the API catalog name
+      if: ${{ steps.findExistingApi.output.entity }}
+      action: roadiehq:utils:jsonata
+      input:
+        data:
+          apiId: ${{ parameters.apiId }}
+        expression: >-
+          $assert(false, "The catalog already contains api:default/" & apiId &
+            ". Choose an API ID that is unique across Systems.")
     - id: fetchSystem
       name: Fetch System
       action: catalog:fetch
@@ -47,6 +84,24 @@ spec:
         entityRef: ${{ steps.fetchSystem.output.entity.spec.domain }}
         defaultKind: Domain
         defaultNamespace: default
+    - id: validateBuildWebhook
+      name: Validate the OpenShift build webhook hostname
+      action: roadiehq:utils:jsonata
+      input:
+        data:
+          proposedName: ${{ parameters.apiId }}
+          buildNamespace: ${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}
+        expression: >-
+          (
+            $hostLabel := "el-" & proposedName & "-api-" & buildNamespace;
+            $maximum := 63 - $length("el--api-" & buildNamespace);
+            $assert($maximum > 0, "The build namespace " & buildNamespace &
+              " leaves no room for a API ID in the OpenShift webhook hostname. Choose a shorter System name.");
+            $assert($length($hostLabel) <= 63, "The OpenShift webhook label " & $hostLabel &
+              " exceeds 63 characters. Choose a API ID of at most " & $string($maximum) &
+              " characters for build namespace " & buildNamespace & ".");
+            {"hostLabel": $hostLabel}
+          )
     - id: fetchTarget
       name: Fetch platform target
       action: catalog:fetch
@@ -63,20 +118,25 @@ spec:
         values:
           api_id: ${{ parameters.apiId }}
           description: ${{ parameters.description }}
+          buildNamespace: ${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}
           registryGroupId: ${{ steps.fetchSystem.output.entity.spec.groupId }}
           schemaRegistryApiUrl: ${{ steps.fetchTarget.output.entity.spec.platform.schemaRegistry.apiUrl }}
+          spectralRules: ${{ steps.fetchTarget.output.entity.spec.platform.spectralRules }}
     - id: prepareSpecification
       name: Prepare OpenAPI document
       action: roadiehq:utils:jsonata
       input:
         data:
           dataUrl: ${{ parameters.specificationFile }}
+          document: ${{ parameters.specificationText }}
           apiId: ${{ parameters.apiId }}
           description: ${{ parameters.description }}
         expression: >-
           (
             $hasUpload := $exists(dataUrl) and $trim($string(dataUrl)) != "";
-            {"content": $hasUpload
+            $hasText := $exists(document) and $trim($string(document)) != "";
+            $assert($not($hasUpload and $hasText), "Use the OpenAPI upload or pasted text, one document at a time.");
+            {"content": $hasText ? document : $hasUpload
               ? $base64decode($substringAfter(dataUrl, "base64,"))
               : $string({
                   "openapi": "3.1.0",
@@ -111,6 +171,7 @@ spec:
           domainOrg: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}
           domainRepo: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-repo'] }}
           repositoryName: ${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.apiId }}-api
+          buildNamespace: ${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}
           registryGroupId: ${{ steps.fetchSystem.output.entity.spec.groupId }}
           registryArtifactId: ${{ parameters.apiId }}
     - id: renderBuild
@@ -128,7 +189,8 @@ spec:
       input:
         sourcePath: api-repo
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.apiId }}-api
-        description: ${{ parameters.description }}
+        description: >-
+          ${{ ('OpenAPI contract and publication only. Provider Components own service source. ' ~ parameters.description) | truncate(350, true, "") }}
         defaultBranch: main
         repoVisibility: public
         protectDefaultBranch: true
@@ -143,13 +205,14 @@ spec:
       action: catalog:register
       input:
         repoContentsUrl: ${{ steps.publish.output.repoContentsUrl }}
+        catalogInfoPath: catalog-info.yaml
     - id: webhook
       name: Create API build webhook
       action: github:webhook
       input:
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.name }}-${{ parameters.apiId }}-api
-        webhookUrl: https://el-${{ parameters.apiId }}-api-${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}.${{ steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain }}
-        events: [push]
+        webhookUrl: https://${{ steps.validateBuildWebhook.output.result.hostLabel }}.${{ steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain }}
+        events: ${{ ['push', 'create'] if steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-provider'] == 'gitea' else ['push'] }}
         active: true
         contentType: json
         insecureSsl: false
@@ -160,13 +223,26 @@ spec:
         repoUrl: ${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/scm-host'] }}?owner=${{ steps.fetchDomain.output.entity.metadata.annotations['contract-first-idp.github.io/domain-org'] }}&repo=${{ steps.fetchSystem.output.entity.metadata.annotations['contract-first-idp.github.io/repository-name'] or (steps.fetchSystem.output.entity.metadata.name + '-system') }}
         branchName: add-api-${{ parameters.apiId }}
         title: Add API ${{ parameters.apiId }}
-        description: Add API build values; Domain policy selects the build environment.
+        description: >-
+          Enable publication for this API. If the API started as a draft, merge its authored
+          contract in the API repository first. GitOps starts the initial publication after this
+          PR merges, once the API build is reconciled. Check for a PipelineRun named
+          `${{ parameters.apiId }}-api-initial-*` in namespace
+          `${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}`.
+          The initial run uses the existing API source commit.
         sourcePath: system-pr
         createWhenEmpty: false
   output:
+    text:
+      - title: Publish the authored contract
+        content: |
+          When the authored contract is on the API repository's main branch, merge the System pull request.
+          GitOps starts the first publication automatically after the build reconciles. Look for a PipelineRun starting with `${{ parameters.apiId }}-api-initial-` in namespace
+          `${{ steps.fetchSystem.output.entity.metadata.name }}${{ steps.fetchDomain.output.entity.spec.environments.definitions[steps.fetchDomain.output.entity.spec.environments.build].namespaceSuffix }}`.
+          In the Component golden path, select the version that succeeded in Apicurio.
     links:
       - {title: API repository, url: '${{ steps.publish.output.remoteUrl }}'}
-      - {title: System pull request, url: '${{ steps.systemPr.output.remoteUrl }}'}
+      - {title: Enable API publication (System pull request), url: '${{ steps.systemPr.output.remoteUrl }}'}
       - title: API catalog entity
         icon: catalog
         entityRef: ${{ steps.register.output.entityRef }}

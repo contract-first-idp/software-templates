@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const jsonata = require('jsonata');
 const YAML = require('yaml');
+const Ajv = require('ajv');
 const {repositoryRoot: root} = require('../helpers/paths');
 
 const source = fs.readFileSync(
@@ -42,6 +43,10 @@ test('Component connects API resolution to implementation and desired-state rend
   ]) expect(step(id)).toBeDefined();
   expect(step('resolveBuildProfile').action).toBe('roadiehq:utils:jsonata');
   expect(step('resolveApiMetadata').action).toBe('roadiehq:utils:jsonata');
+
+  const implementationPath = step('renderImplementation').input.values.folder_java_package;
+  expect(implementationPath).toEqual(expect.any(String));
+  expect(step('renderBase').input.values.folder_java_package).toBe(implementationPath);
 });
 
 test('provided and consumed API pickers require OpenAPI entities', () => {
@@ -67,6 +72,7 @@ test('provided and consumed API pickers require OpenAPI entities', () => {
 });
 
 test.each([
+  ['quarkus-camel-openapi', undefined, 'quarkus-jvm'],
   ['quarkus-camel-openapi', 'jvm', 'quarkus-jvm'],
   ['quarkus-camel-openapi-yaml', 'native', 'quarkus-native'],
   ['spring-boot-camel-openapi', 'jvm', 'spring-boot'],
@@ -81,6 +87,19 @@ test.each([
   expect(result).toBe(expected);
 });
 
+test('headless Component creation can omit the default Quarkus build target', () => {
+  const validate = new Ajv({strict: false}).compile(template.spec.parameters[0]);
+  const provider = {
+    componentName: 'stock-service', description: 'Inventory provider', systemRef: 'system:default/inventory',
+    implementationProfile: 'quarkus-camel-openapi', implementsApi: true,
+    apiRef: 'api:default/stock', providedApiVersion: 'v1.0.0',
+  };
+  expect(validate(provider)).toBe(true);
+  expect(validate({...provider, quarkusBuildTarget: 'native'})).toBe(true);
+  expect(validate({...provider, quarkusBuildTarget: 'unsupported'})).toBe(false);
+  expect(validate({...provider, componentName: 'stock-api'})).toBe(false);
+});
+
 test('Component consumes target and catalog each outputs directly', () => {
   expect(source).toContain(
     'steps.fetchTarget.output.entity.spec.platform.schemaRegistry.apiUrl');
@@ -88,7 +107,7 @@ test('Component consumes target and catalog each outputs directly', () => {
     'steps.fetchTarget.output.entity.spec.platform.cluster.routerDomain');
   expect(source).not.toContain('domain-values.yaml');
   expect(step('fetchConsumedApis')).toMatchObject({
-    each: '${{ parameters.consumedApis }}',
+    each: '${{ parameters.consumedApis or [] }}',
     action: 'catalog:fetch',
     input: {
       entityRef: '${{ each.value.apiRef }}',
@@ -130,6 +149,7 @@ test('API resolution maps metadata to Apicurio URLs without source validation', 
     registry_artifact_id: 'orders',
     contract_file: 'orders-api.yaml',
     version: 'v1.2.0',
+    content_url: 'https://registry.example/apis/registry/v3/groups/io.example.orders/artifacts/orders/versions/v1.2.0/content',
   });
   expect(result.consumed_apis.map(api => [
     api.version, api.registry_version_selector,
@@ -162,7 +182,7 @@ test('consumed contracts use one Apicurio fetch and parse path', () => {
     },
   });
   expect(template.spec.steps.filter(candidate =>
-    candidate.action === 'fetch:plain:file')).toHaveLength(1);
+    candidate.action === 'fetch:plain:file' && candidate.each)).toHaveLength(1);
   expect(source).not.toContain('provided-contract/');
 });
 
@@ -269,4 +289,99 @@ test('resolved APIs reach rendering and desired state owns initial release', () 
     .toBe(true);
   expect(fs.existsSync(path.join(root, 'skeletons/component/system-repo/release')))
     .toBe(false);
+});
+
+test('provider scaffolding checks the exact previously published contract', () => {
+  expect(step('verifyProvidedContract')).toMatchObject({
+    if: '${{ parameters.implementsApi }}',
+    action: 'fetch:plain:file',
+    input: {
+      url: '${{ steps.resolveApiMetadata.output.result.provided_api.content_url }}',
+      targetPath: 'provided-contract-check/specification.yaml',
+    },
+  });
+  expect(template.spec.steps.indexOf(step('verifyProvidedContract')))
+    .toBeLessThan(template.spec.steps.indexOf(step('publish')));
+});
+
+test('provider rejects the published empty draft without excluding webhook contracts', async () => {
+  const verification = step('verifyProvidedInterface');
+  expect(verification).toMatchObject({
+    if: '${{ parameters.implementsApi }}',
+    action: 'roadiehq:utils:jsonata:yaml:transform',
+    input: {path: step('verifyProvidedContract').input.targetPath},
+  });
+  expect(template.spec.steps.indexOf(verification)).toBeLessThan(template.spec.steps.indexOf(step('publish')));
+  const expression = jsonata(verification.input.expression);
+  await expect(expression.evaluate({paths: {}})).rejects.toMatchObject({
+    message: expect.stringContaining('Publish the authored API'),
+  });
+  await expect(expression.evaluate({paths: {'/items': {get: {operationId: 'listItems'}}}})).resolves.toBe(true);
+  await expect(expression.evaluate({webhooks: {delivery: {post: {operationId: 'deliver'}}}})).resolves.toBe(true);
+});
+
+
+test('Java Camel provider generates handlers and selects an HTTP probe where applicable', async () => {
+  const discovery = step('discoverProvidedOperations');
+  expect(step('parseProvidedContract').input).toEqual({
+    path: step('verifyProvidedContract').input.targetPath, parser: 'yaml',
+  });
+  expect(discovery.action).toBe('roadiehq:utils:jsonata');
+  expect(discovery.input.data).toBe('${{ steps.parseProvidedContract.output.content }}');
+  const expression = jsonata(discovery.input.expression);
+  const paths = {
+    '/items/{id}': {get: {operationId: 'findItem'}, parameters: [{name: 'id'}]},
+    '/items': {post: {operationId: 'createItem'}},
+  };
+  const operations = [
+    {operation_id: 'findItem', method: 'get', path: '/items/{id}'},
+    {operation_id: 'createItem', method: 'post', path: '/items'},
+  ];
+  await expect(expression.evaluate({paths})).resolves.toEqual({
+    operations, probe: {operation_id: 'findItem', method: 'get', path: '/items/example'},
+  });
+  await expect(expression.evaluate({paths, servers: [{url: '/api/v1'}]}))
+    .resolves.toEqual({operations, probe: null});
+  await expect(expression.evaluate({paths: {}})).resolves.toEqual({operations: [], probe: null});
+  expect(step('renderImplementation').input.values.provided_operations)
+    .toContain('steps.discoverProvidedOperations.output.result.operations');
+});
+
+test('the build webhook accepts a 63-character label and rejects longer combinations before provisioning', async () => {
+  const steps = template.spec.steps;
+  const validation = steps.find(step => step.id === 'validateBuildWebhook');
+  const buildNamespace = 'neighborhood-mural-supply-requests-dev';
+  const limit = 63 - `el--${buildNamespace}`.length;
+  const proposedName = 'a'.repeat(limit);
+  const expression = jsonata(validation.input.expression);
+
+  expect(validation.action).toBe('roadiehq:utils:jsonata');
+  expect(steps.indexOf(validation)).toBeLessThan(steps.findIndex(step => step.id === 'publish'));
+  expect(steps.find(step => step.id === 'webhook').input.webhookUrl)
+    .toMatch(/^https:\/\/\$\{\{ steps\.validateBuildWebhook\.output\.result\.hostLabel \}\}/);
+  const result = await expression.evaluate({proposedName, buildNamespace});
+  expect(result.hostLabel).toBe(`el-${proposedName}-${buildNamespace}`);
+  expect(result.hostLabel).toHaveLength(63);
+  await expect(expression.evaluate({proposedName: 'mural-supply-requests-worker', buildNamespace})).rejects.toMatchObject({
+    message: expect.stringContaining(`at most ${limit} characters`),
+  });
+  await expect(expression.evaluate({proposedName: 'a', buildNamespace: 'a'.repeat(63)})).rejects.toMatchObject({
+    message: expect.stringContaining('Choose a shorter System name'),
+  });
+});
+
+test('an existing Component catalog name is rejected before repository provisioning', async () => {
+  const steps = template.spec.steps;
+  const lookup = steps.find(step => step.id === 'findExistingComponent');
+  const validation = steps.find(step => step.id === 'requireUnusedComponentName');
+  expect(lookup).toMatchObject({
+    action: 'catalog:fetch',
+    input: {entityRef: 'component:default/${{ parameters.componentName }}', optional: true},
+  });
+  expect(validation.if).toBe('${{ steps.findExistingComponent.output.entity }}');
+  expect(steps.indexOf(validation)).toBeGreaterThan(steps.indexOf(lookup));
+  expect(steps.indexOf(validation)).toBeLessThan(steps.findIndex(step => step.id === 'publish'));
+  await expect(jsonata(validation.input.expression).evaluate({componentName: 'provider'})).rejects.toMatchObject({
+    message: expect.stringContaining('component:default/provider'),
+  });
 });

@@ -3,9 +3,10 @@ kind: Component
 metadata:
   name: ${{ values.componentName }}
   title: ${{ values.componentName }}
-  description: ${{ values.description }}
+  description: ${{ values.description | dump | safe }}
   annotations:
     backstage.io/kubernetes-id: ${{ values.componentName }}
+    contract-first-idp.github.io/build-namespace: ${{ values.buildNamespace | dump | safe }}
     contract-first-idp.github.io/scm-provider: ${{ values.scmProvider }}
     contract-first-idp.github.io/scm-host: ${{ values.scmHost }}
     contract-first-idp.github.io/domain-org: ${{ values.domainOrg }}

@@ -18,13 +18,37 @@ without a Git write credential.
 
 1. Review and merge the Component pull request in the parent System repository.
 2. Wait for the Component environment, runtime, and initial build to become healthy.
-3. Confirm that the `git-<full-commit-sha>` image exists before creating a human release.
+3. Confirm that the source commit built successfully before creating a human release.
+
+Send source changes to this repository through a pull request. If you have read access, fork the
+repository in your account, push the contribution branch there, and open the PR against this
+repository. Use the parent System repository for GitOps changes.
+
+Include the local validation results in your pull request. Follow the repository's branch
+protection for required reviews and checks. In Gitea, a combined status of `pending` with zero
+checks means no check has been recorded for that commit. The Component's Tekton build starts
+when the change reaches `main`.
+
+## Find the running service
+
+In the `${{ values.buildEnvironment }}` environment, OpenShift places Deployment and Route
+`${{ values.componentName }}` in namespace `${{ values.buildNamespace }}`. The Git repository name
+includes the System name, while the Deployment and Route use the Component name.
+
+```sh
+oc -n ${{ values.buildNamespace }} get deployment/${{ values.componentName }} route/${{ values.componentName }}
+oc -n ${{ values.buildNamespace }} describe route/${{ values.componentName }}
+```
+
+Check the Deployment's `contract-first-idp.github.io/source-revision` annotation and image digest
+against the reviewed commit. Where the annotation is unavailable, match the ready image digest to
+the successful build for that commit. Run the behavior checks against the admitted HTTPS Route.
 
 ## Release and Promotion
 
 ```text
 push to main
-    -> build git-<full-sha>
+    -> build the source commit and publish an immutable image digest
 
 push vX.Y.Z tag
     -> attach the human release tag to the existing image digest
@@ -41,7 +65,7 @@ git push origin v1.7.3
 ```
 
 Creating the Git tag does not rebuild the Component. Release materialization resolves the
-commit's existing `git-<full-sha>` image and adds the human tag to that digest. It is asynchronous;
+commit's existing image digest and adds the human tag to it. It is asynchronous;
 wait for the tag to appear in Quay.
 
 Creating a release does not promote an environment. After materialization succeeds, run
@@ -55,11 +79,66 @@ it rejects attempts to move an existing tag to a different artifact.
 
 ## Local Development
 
-Use the checked-in implementation tooling so local and pipeline builds share project configuration.
-Java profiles provide the Maven wrapper (`./mvnw test`); the Node.js profile uses reproducible npm
-commands (`npm ci && npm test`). The `.devfile.yaml` provides the matching editor and workspace
-entrypoint.
+Use the project tooling so local and pipeline builds share project configuration. The
+`.devfile.yaml` provides the matching editor and workspace entrypoint. In a Java workspace with
+Maven installed, run `mvn test`. On a workstation with access to Maven Central, `./mvnw test`
+bootstraps the pinned Maven version. The Node.js profile uses `npm ci && npm test`.
 
+{%- if values.implementationProfile == 'quarkus-camel-openapi' and values.provided_api %}
+
+### Implement and test a Camel operation
+
+Run `mvn initialize` to inspect the selected Registry contract under
+`target/generated-resources/openapi`. Keep the generated `rest().openApi()` route. Camel uses the
+contract for the HTTP method and path and looks up the handler at `direct:<operationId>`.
+
+[`ApiRoute.java`](src/main/java/${{ values.folder_java_package }}/ApiRoute.java) contains the starter handlers. Each returns HTTP 501 with its operation ID until
+you replace the body with business logic. Camel fails startup when a contract operation has no
+matching handler. Start by editing the corresponding `from("direct:<operationId>")` route and
+replace the starter test expectation with an assertion for the intended behavior.
+
+`ApiRoute` keeps JSON binding on for success and error bodies and preserves the response media
+type set by the operation. Declare request and response records in the implementation package
+or use maps. Maven retrieves the contract for Camel to route requests. A string
+containing JSON is encoded as a JSON string under this binding mode. For a creation operation
+whose contract declares `201`, HAL, and a `Location` header, the route could contain the following
+(using `org.apache.camel.Exchange` and `java.util.Map`). Use your own operation ID and values.
+
+```java
+from("direct:createItem")
+        .setHeader(Exchange.HTTP_RESPONSE_CODE, constant(201))
+        .setHeader(Exchange.CONTENT_TYPE, constant("application/hal+json"))
+        .setHeader("Location", constant("/items/example"))
+        .setBody(constant(Map.of("id", "example",
+                "_links", Map.of("self", Map.of("href", "/items/example")))));
+```
+
+For a declared `application/problem+json` error, set the contract's status and media type and
+return a structured Java body with the declared fields. For `204`, set the status and use
+`.setBody(constant(null))` so the wire body is empty.
+
+Use [`RuntimeTest.java`](src/test/java/${{ values.folder_java_package }}/RuntimeTest.java) to
+exercise the actual HTTP interface through `@TestHTTPResource` and the JDK
+`HttpClient`. The scaffold includes an HTTP-to-operation test for a GET on a root-mounted contract
+when available. For other contracts, add a test with the HTTP method, deployed base path, and
+a representative request from the contract. Assert the status, media type, and declared headers. Parse JSON into a tree
+and assert that it is an object before checking its fields. For a no-content response, assert
+that the received body is empty. Run `mvn test` with JDK 21.
+
+Maven can show and retrieve the exact Camel versions used by this project.
+
+```sh
+mvn dependency:tree -Dincludes=org.apache.camel:camel-rest-openapi,org.apache.camel:camel-support
+mvn dependency:sources -DincludeGroupIds=org.apache.camel -DincludeArtifactIds=camel-rest-openapi,camel-support
+mvn dependency:resolve -Dclassifier=javadoc -DincludeGroupIds=org.apache.camel -DincludeArtifactIds=camel-rest-openapi,camel-support
+```
+
+Open the matching `-sources.jar` in your IDE or inspect it with `jar` and `unzip` in the local
+Maven repository. Javadocs are available when the dependency repository publishes that classifier.
+`RestBindingAdvice` in `camel-support` explains when the body is marshalled and how Camel handles
+response headers.
+
+{%- endif %}
 {%- if values.implementationProfile == 'nodejs-openapi' %}
 The Node.js service uses Express and `openapi-backend` for HTTP routing and contract validation,
 `openapi-client-axios` for generated typed consumers, `openapicmd` for TypeScript type generation,
@@ -75,7 +154,7 @@ Runtime configuration is owned in the parent System repository:
 | --- | --- |
 | `components/${{ values.componentName }}/values.yaml` | Build and shared Component intent |
 | `components/${{ values.componentName }}/environments/<environment>.yaml` | Replicas, Route, health checks, resources, environment variables, and Secrets |
-| `components/${{ values.componentName }}/releases/<environment>.yaml` | Selected image tag only |
+| `components/${{ values.componentName }}/releases/<environment>.yaml` | Selected image digest and source revision, or the human release tag |
 
 Keep runtime configuration out of release files so promotion and rollback change only the
 artifact selection.

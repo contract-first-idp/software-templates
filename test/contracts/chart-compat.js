@@ -1,4 +1,4 @@
-const {spawnSync} = require('node:child_process');
+const {execFileSync, spawnSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -74,10 +74,21 @@ const targetCatalog = YAML.parse(fs.readFileSync(targetPath, 'utf8'));
 const domainChartMetadata = YAML.parse(fs.readFileSync(
   path.join(chartsRoot, 'charts/domain/environment/Chart.yaml'), 'utf8'));
 const selectedCharts = targetCatalog.spec.platform.dependencies.developerCharts;
-if (selectedCharts.revision !== `v${domainChartMetadata.version}` ||
-    selectedCharts.version !== domainChartMetadata.version) {
-  throw new Error(
-    'Platform developer-charts revision/version does not match distributed chart versions');
+const release = YAML.parse(fs.readFileSync(path.join(chartsRoot, 'release.yaml'), 'utf8'));
+const version = domainChartMetadata.version;
+const pin = selectedCharts.revision;
+const installed = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: chartsRoot, encoding: 'utf8'}).trim();
+const dirty = execFileSync('git', ['status', '--porcelain', '--', 'charts', 'release.yaml'],
+  {cwd: chartsRoot, encoding: 'utf8'}).trim();
+if (dirty || selectedCharts.version !== version || release.version !== version) {
+  throw new Error('Chart checkout must be clean and its release metadata must match the platform.');
+}
+const releaseTag = `v${version}`;
+const expected = pin === releaseTag
+  ? execFileSync('git', ['rev-parse', releaseTag + '^{commit}'], {cwd: chartsRoot, encoding: 'utf8'}).trim()
+  : pin;
+if (!/^[a-f0-9]{40}$/.test(expected) || expected !== installed) {
+  throw new Error('Chart checkout must match the exact platform revision or canonical release tag.');
 }
 if (targetCatalog.spec.platform.dependencies.softwareTemplates.catalogPath !==
     'catalog-info.yaml') {
