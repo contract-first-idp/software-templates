@@ -176,6 +176,10 @@ try {
         targetCatalog.spec.platform.schemaRegistry.apiUrl) {
     throw new Error('Tenant Domain values replaced trusted platform endpoints');
   }
+  if (trustedInputs.delivery.charts.revision !== pin ||
+      trustedInputs.delivery.charts.repository !== selectedCharts.repositoryUrl) {
+    throw new Error('Domain ApplicationSet does not select the declared developer-charts dependency.');
+  }
 
   const systemDeclaration = YAML.parse(environment.renderString(
     fs.readFileSync(
@@ -217,10 +221,7 @@ try {
       namespace: 'openshift-gitops',
       project: 'tenant-retail-orders',
       destinationServer: 'https://kubernetes.default.svc',
-      charts: {
-        repository: 'https://platform.example/platform/developer-charts.git',
-        revision: 'main',
-      },
+      charts: trustedInputs.delivery.charts,
     },
     environments: lifecycle,
     registry: {
