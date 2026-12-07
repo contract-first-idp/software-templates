@@ -1,0 +1,18 @@
+# Deferred delivery enhancements
+
+The integration candidate uses the upstream Scaffolder and delivery behavior as its baseline.
+The original [golden-path proposal](https://github.com/contract-first-idp/software-templates/pull/72)
+remains available at `2191f510f1288ba8f3305d52bef11e3d22275ad4`. The corresponding charts
+proposal is [developer-charts #33](https://github.com/contract-first-idp/developer-charts/pull/33).
+
+| Deferred work | Purpose and reference | Dependencies and open questions | Upstream behavior used here |
+| --- | --- | --- | --- |
+| System GitOps publisher bypass | Allow trusted platform teams to write through protected System branches for automatic development promotion. The `repositoryPolicy` action and `bypassPullRequestAllowances` in `templates/system/template.yaml` are in [`91df7ac`](https://github.com/nusun-lab/software-templates/commit/91df7acc18e32f03a0533ed091262920ab60c448). | Depends on a chart-driven GitOps writer, SCM team grants, and equivalent branch protection semantics. Decide which identity owns automated release-record changes, how it is installed, and how it is audited and revoked. | The System template creates its existing branch protections and team grants. Changes use the existing SCM contribution flow. |
+| Universal provided-contract preflight and draft blocking | Fetch every selected provider contract before repository writes and reject publications with no paths or webhooks. See `verifyProvidedContract` and `verifyProvidedInterface` in `templates/component/template.yaml` in [`91df7ac`](https://github.com/nusun-lab/software-templates/commit/91df7acc18e32f03a0533ed091262920ab60c448). | Depends on Scaffolder reachability to Apicurio, profile-specific contracts, and decisions about draft, webhook-only, and later-authored interfaces. | The Java Camel profile reads the selected publication to generate its actual operation bindings. Existing profiles resolve their contracts through the existing build tooling. Publication quality rules remain owned by the API pipeline. |
+| Global Component suffix reservation | Forbid all Component names ending in `-api` to preempt possible EventListener name collisions. See the name pattern in `templates/component/template.yaml` in [`2191f51`](https://github.com/nusun-lab/software-templates/commit/2191f510f1288ba8f3305d52bef11e3d22275ad4). | A real conflict depends on generated resource names in the same namespace. Decide whether to give API and Component listeners distinct names or check the actual conflict in a separate change. | Keep the upstream Component name syntax. The template detects existing catalog identities and hostname length errors before creating repositories. |
+| New development image-selection model | Guide consumers to a GitOps-selected digest and source revision written by the governed charts. See `skeletons/component/base/README.md` and the Component template output in [`91df7ac`](https://github.com/nusun-lab/software-templates/commit/91df7acc18e32f03a0533ed091262920ab60c448). | Depends on the chart proposal for promotion credentials, source-lineage checks, and digest-rendered Deployments. Decide which provenance is authoritative with concurrent or retried builds. | The templates describe the existing tag-based build, release and promotion paths. QA can link the ready Pod digest to the successful build and its cloned commit. |
+
+The templates continue to use the existing GitHub action IDs. A platform using Gitea needs its
+configured GitHub-compatible actions for publishing, registration, and webhooks. The generated
+Gitea build hooks use push events for development and create events for release tags. GitHub
+build hooks use push events for both. Gitea-backed ApplicationSets discover Git changes by polling.

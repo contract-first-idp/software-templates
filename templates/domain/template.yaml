@@ -14,7 +14,7 @@ spec:
       required: [organization, domainName, title, description, groupId, platformTarget]
       properties:
         organization:
-          title: GitHub organization
+          title: SCM organization
           type: string
           default: cf-idp-tenant
           pattern: '^([a-z][a-z0-9]*)(-[a-z0-9]+)*$'
@@ -89,8 +89,8 @@ spec:
           platformTarget: ${{ parameters.platformTarget }}
           environments: ${{ parameters.environments }}
           buildEnvironment: ${{ parameters.buildEnvironment }}
-          scmProvider: github
-          tenantScmHost: github.com
+          scmProvider: ${{ steps.fetchTarget.output.entity.spec.platform.tenantScm.provider or 'github' }}
+          tenantScmHost: ${{ steps.fetchTarget.output.entity.spec.platform.tenantScm.host or 'github.com' }}
     - id: renderAdmission
       name: Render platform admission request
       action: fetch:template
@@ -101,7 +101,7 @@ spec:
           domainName: ${{ parameters.domainName }}
           organization: ${{ parameters.organization }}
           repositoryName: ${{ parameters.domainName }}-domain
-          tenantScmHost: github.com
+          tenantScmHost: ${{ steps.fetchTarget.output.entity.spec.platform.tenantScm.host or 'github.com' }}
           platformRepositoryHost: ${{ steps.fetchTarget.output.entity.spec.platform.configuration.host }}
           platformRepositoryOrganization: ${{ steps.fetchTarget.output.entity.spec.platform.configuration.organization }}
           platformRepositoryName: ${{ steps.fetchTarget.output.entity.spec.platform.configuration.repository }}
@@ -118,7 +118,7 @@ spec:
       action: publish:github
       input:
         sourcePath: domain-repo
-        repoUrl: github.com?owner=${{ parameters.organization }}&repo=${{ parameters.domainName }}-domain
+        repoUrl: ${{ steps.fetchTarget.output.entity.spec.platform.tenantScm.host or 'github.com' }}?owner=${{ parameters.organization }}&repo=${{ parameters.domainName }}-domain
         description: ${{ parameters.description }}
         defaultBranch: main
         repoVisibility: public
@@ -133,17 +133,18 @@ spec:
       name: Notify Argo CD on Domain changes
       action: github:webhook
       input:
-        repoUrl: github.com?owner=${{ parameters.organization }}&repo=${{ parameters.domainName }}-domain
+        repoUrl: ${{ steps.fetchTarget.output.entity.spec.platform.tenantScm.host or 'github.com' }}?owner=${{ parameters.organization }}&repo=${{ parameters.domainName }}-domain
         webhookUrl: ${{ steps.fetchTarget.output.entity.spec.platform.argocd.webhooks.application }}
         events: [push]
         active: true
         contentType: json
         insecureSsl: false
     - id: applicationSetWebhook
+      if: ${{ (steps.fetchTarget.output.entity.spec.platform.tenantScm.provider or 'github') != 'gitea' }}
       name: Notify ApplicationSet on Domain changes
       action: github:webhook
       input:
-        repoUrl: github.com?owner=${{ parameters.organization }}&repo=${{ parameters.domainName }}-domain
+        repoUrl: ${{ steps.fetchTarget.output.entity.spec.platform.tenantScm.host or 'github.com' }}?owner=${{ parameters.organization }}&repo=${{ parameters.domainName }}-domain
         webhookUrl: ${{ steps.fetchTarget.output.entity.spec.platform.argocd.webhooks.applicationSet }}
         events: [push]
         active: true
@@ -154,6 +155,7 @@ spec:
       action: catalog:register
       input:
         repoContentsUrl: ${{ steps.publish.output.repoContentsUrl }}
+        catalogInfoPath: catalog-info.yaml
     - id: platformPr
       name: Open platform admission pull request
       action: publish:github:pull-request

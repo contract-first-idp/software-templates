@@ -1,4 +1,4 @@
-const {spawnSync} = require('node:child_process');
+const {execFileSync, spawnSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -74,10 +74,19 @@ const targetCatalog = YAML.parse(fs.readFileSync(targetPath, 'utf8'));
 const domainChartMetadata = YAML.parse(fs.readFileSync(
   path.join(chartsRoot, 'charts/domain/environment/Chart.yaml'), 'utf8'));
 const selectedCharts = targetCatalog.spec.platform.dependencies.developerCharts;
-if (selectedCharts.revision !== `v${domainChartMetadata.version}` ||
-    selectedCharts.version !== domainChartMetadata.version) {
-  throw new Error(
-    'Platform developer-charts revision/version does not match distributed chart versions');
+const version = domainChartMetadata.version;
+const pin = selectedCharts.revision;
+if (selectedCharts.version !== version) {
+  throw new Error('Chart version does not match the platform.');
+}
+if (pin !== `v${version}`) {
+  const options = {cwd: chartsRoot, encoding: 'utf8'};
+  const installed = execFileSync('git', ['rev-parse', 'HEAD'], options).trim();
+  const dirty = execFileSync('git', ['status', '--porcelain', '--', 'charts', 'release.yaml'],
+    options).trim();
+  if (!/^[a-f0-9]{40}$/.test(pin) || pin !== installed || dirty) {
+    throw new Error('Test a commit pin with a clean checkout of that exact chart revision.');
+  }
 }
 if (targetCatalog.spec.platform.dependencies.softwareTemplates.catalogPath !==
     'catalog-info.yaml') {
@@ -140,6 +149,17 @@ function renderChart(chart, documents) {
     .map(document => document.toJSON()).filter(Boolean);
 }
 
+function checkReleaseTrigger(resources, scmProvider) {
+  const listener = resources.find(resource => resource.kind === 'EventListener');
+  const release = listener?.spec.triggers.find(trigger => trigger.name === 'release-tag');
+  const overlays = release?.interceptors[0].params.find(param => param.name === 'overlays');
+  const revision = overlays?.value.find(overlay => overlay.key === 'tag-revision');
+  const expected = scmProvider === 'gitea' ? "'refs/tags/' + body.ref" : 'body.ref';
+  if (revision?.expression !== expected) {
+    throw new Error(`Generated ${scmProvider} build values selected the wrong release payload`);
+  }
+}
+
 try {
   const domainResources = renderChart('charts/domain/environment', [
     targetCatalog,
@@ -155,6 +175,10 @@ try {
       trustedInputs.schemaRegistry.apiUrl !==
         targetCatalog.spec.platform.schemaRegistry.apiUrl) {
     throw new Error('Tenant Domain values replaced trusted platform endpoints');
+  }
+  if (trustedInputs.delivery.charts.revision !== pin ||
+      trustedInputs.delivery.charts.repository !== selectedCharts.repositoryUrl) {
+    throw new Error('Domain ApplicationSet does not select the declared developer-charts dependency.');
   }
 
   const systemDeclaration = YAML.parse(environment.renderString(
@@ -197,10 +221,7 @@ try {
       namespace: 'openshift-gitops',
       project: 'tenant-retail-orders',
       destinationServer: 'https://kubernetes.default.svc',
-      charts: {
-        repository: 'https://platform.example/platform/developer-charts.git',
-        revision: 'main',
-      },
+      charts: trustedInputs.delivery.charts,
     },
     environments: lifecycle,
     registry: {
@@ -228,23 +249,26 @@ try {
     throw new Error('Generated System values did not render its high-level resources');
   }
 
-  const apiValues = YAML.parse(environment.renderString(
-    fs.readFileSync(path.join(root, 'skeletons/api/system-repo/values.yaml'), 'utf8'),
-    {values: {apiRepoCloneUrl: 'https://tenant.example/retail-team/orders-api.git'}},
-  ));
-  const apiResources = renderChart('charts/api/openapi', [{
-    ...apiValues,
-    systemName: 'orders',
-    groupId: 'com.example.orders',
-    apiName: 'orders',
-    revision: 'main',
-    serviceAccountName: 'orders-build',
-    schemaRegistry: {apiUrl: 'https://registry.example/apis/registry/v3'},
-    spectralRules: targetCatalog.spec.platform.spectralRules,
-  }]);
-  if (!apiResources.some(resource =>
-    resource.kind === 'Pipeline' || resource.kind === 'EventListener')) {
-    throw new Error('Generated API values did not render a Pipeline or trigger resource');
+  for (const scmProvider of ['github', 'gitea']) {
+    const apiValues = YAML.parse(environment.renderString(
+      fs.readFileSync(path.join(root, 'skeletons/api/system-repo/values.yaml'), 'utf8'),
+      {values: {scmProvider, apiRepoCloneUrl: 'https://tenant.example/retail-team/orders-api.git'}},
+    ));
+    const apiResources = renderChart('charts/api/openapi', [{
+      ...apiValues,
+      systemName: 'orders',
+      groupId: 'com.example.orders',
+      apiName: 'orders',
+      revision: 'main',
+      serviceAccountName: 'orders-build',
+      schemaRegistry: {apiUrl: 'https://registry.example/apis/registry/v3'},
+      spectralRules: targetCatalog.spec.platform.spectralRules,
+    }]);
+    const pipeline = apiResources.find(resource => resource.kind === 'Pipeline');
+    if (!pipeline?.spec.results.some(result => result.name === 'contract-git-version')) {
+      throw new Error('Generated API values did not render the contract publication receipt');
+    }
+    checkReleaseTrigger(apiResources, scmProvider);
   }
 
   const componentValues = {
@@ -286,35 +310,40 @@ try {
     throw new Error('Environment-only Component state did not render only its ImageStream');
   }
 
-  const buildComponentValues = {...componentValues, environment: 'sandbox', buildEnabled: true};
-  const renderBuildComponent = relative => environment.renderString(
-    fs.readFileSync(path.join(root, relative), 'utf8'),
-    {values: buildComponentValues},
-  );
-  const buildComponentResources = renderChart('charts/component/container', [
-    renderBuildComponent('skeletons/component/system-repo/base/values.yaml'),
-    renderBuildComponent(
-      'skeletons/component/system-repo/environment/${{ values.environment }}.yaml'),
-    renderBuildComponent(
-      'skeletons/component/system-repo/base/releases/${{ values.buildEnvironment }}.yaml'),
-    {
-      systemName: 'orders',
-      componentName: 'checkout',
-      environment: 'sandbox',
-      namespace: 'orders-build',
-      image: {repository: 'quay.example/west_orders-build/checkout'},
-      build: {
+  for (const scmProvider of ['github', 'gitea']) {
+    const buildComponentValues = {
+      ...componentValues, scmProvider, environment: 'sandbox', buildEnabled: true,
+    };
+    const renderBuildComponent = relative => environment.renderString(
+      fs.readFileSync(path.join(root, relative), 'utf8'),
+      {values: buildComponentValues},
+    );
+    const buildComponentResources = renderChart('charts/component/container', [
+      renderBuildComponent('skeletons/component/system-repo/base/values.yaml'),
+      renderBuildComponent(
+        'skeletons/component/system-repo/environment/${{ values.environment }}.yaml'),
+      renderBuildComponent(
+        'skeletons/component/system-repo/base/releases/${{ values.buildEnvironment }}.yaml'),
+      {
+        systemName: 'orders',
+        componentName: 'checkout',
         environment: 'sandbox',
-        imageRepository: 'quay.example/west_orders-build/checkout',
-        serviceAccountName: 'orders-build',
-        registryPushSecretName: 'destination-registry-auth',
+        namespace: 'orders-build',
+        image: {repository: 'quay.example/west_orders-build/checkout'},
+        build: {
+          environment: 'sandbox',
+          imageRepository: 'quay.example/west_orders-build/checkout',
+          serviceAccountName: 'orders-build',
+          registryPushSecretName: 'destination-registry-auth',
+        },
       },
-    },
-  ]);
-  for (const kind of ['ImageStream', 'Pipeline', 'Deployment', 'Service', 'Route']) {
-    if (!buildComponentResources.some(resource => resource.kind === kind)) {
-      throw new Error(`Build Component state did not render ${kind}`);
+    ]);
+    for (const kind of ['ImageStream', 'Pipeline', 'Deployment', 'Service', 'Route']) {
+      if (!buildComponentResources.some(resource => resource.kind === kind)) {
+        throw new Error(`Build Component state did not render ${kind}`);
+      }
     }
+    checkReleaseTrigger(buildComponentResources, scmProvider);
   }
 
   const promotedComponentResources = renderChart('charts/component/container', [

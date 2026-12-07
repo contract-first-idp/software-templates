@@ -17,6 +17,7 @@ test('live Backstage dry-run creates a complex cross-System Component', async ()
     writeOutput: config.writeOutput,
     dependencyContentOverrides: componentDryRunOverrides('quarkus-camel-openapi'),
     registryContentFixtures: componentRegistryFixtures,
+    providedRegistryFixture: 'test/fixtures/scenarios/bookinfo/contracts/reviews.yaml',
   });
   const pom = expectFile(result, 'component-repo/pom.xml');
   expect(pom).toContain('<groupId>io.github.cfidp.payments</groupId>');
@@ -53,6 +54,7 @@ test('live Backstage dry-run creates a provided-API-only Component', async () =>
     domainContractPath: 'test/fixtures/inputs/nonstandard-lifecycle/domain.yaml',
     writeOutput: config.writeOutput,
     dependencyContentOverrides: componentDryRunOverrides('spring-boot-openapi'),
+    providedRegistryFixture: 'test/fixtures/scenarios/bookinfo/contracts/reviews.yaml',
   });
   const pom = expectFile(result, 'component-repo/pom.xml');
   expect(pom).toContain('<artifactId>reviews</artifactId>');

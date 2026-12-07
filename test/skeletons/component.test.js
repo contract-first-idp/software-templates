@@ -27,6 +27,8 @@ const scenarios = {
     consumed_apis: [],
   },
   'cross-system': {
+    provided_operations: [{operation_id: 'listReviews', method: 'get', path: '/reviews'}],
+    provided_probe: {operation_id: 'listReviews', method: 'get', path: '/reviews'},
     provided_api: {
       ...providedApi,
       version: 'v2.1.3',
@@ -195,9 +197,13 @@ describe('Component implementation profiles', () => {
         expect(pom).toContain(`<version>${exactSha}</version>`);
 
         if (profile !== 'spring-boot-openapi') {
-          expect(generated).toMatch(
-            /missingOperation\(["']mock["']\)|missingOperation:\s*mock/,
-          );
+          if (profile === 'quarkus-camel-openapi') {
+            expect(generated).toContain('missingOperation("fail")');
+            expect(generated).toContain('from("direct:listReviews")');
+            expect(generated).toContain('assertEquals(501, response.statusCode()');
+          } else {
+            expect(generated).toMatch(/missingOperation\(["']mock["']\)|missingOperation:\s*mock/);
+          }
 
           expect(generated).not.toMatch(
             /missingOperation\(["']ignore["']\)|missingOperation:\s*ignore/,
@@ -230,6 +236,8 @@ test.each(Object.entries(scenarios))(
         destination,
         values: {
           componentName: 'registry-verification',
+          buildEnvironment: 'dev',
+          buildNamespace: 'storefront-dev',
           description: 'Hermetic Apicurio Registry verification',
           scmProvider: 'github',
           scmHost: 'github.com',
@@ -253,6 +261,14 @@ test.each(Object.entries(scenarios))(
           path.join(destination, 'catalog-info.yaml'),
           'utf8',
         ),
+      );
+      expect(catalog.metadata.annotations).toMatchObject({
+        'backstage.io/kubernetes-id': 'registry-verification',
+        'contract-first-idp.github.io/build-namespace': 'storefront-dev',
+      });
+      const readme = await fs.readFile(path.join(destination, 'README.md'), 'utf8');
+      expect(readme).toContain(
+        'oc -n storefront-dev get deployment/registry-verification route/registry-verification',
       );
 
       expect(

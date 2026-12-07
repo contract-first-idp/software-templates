@@ -65,6 +65,7 @@ selected by an installation. See [Release policy](docs/release-versioning.md).
   files, release workflows, and current constraints
 - [Development and testing](docs/development.md) — Backstage requirements, template changes, test
   suites, and coordinated validation
+- [Deferred delivery enhancements](docs/deferred-delivery-enhancements.md)
 
 Generated repository READMEs under `skeletons/**` are operational documentation for the
 application teams that own those repositories.
