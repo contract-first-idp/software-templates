@@ -1,1 +1,5 @@
 repository: ${{ values.apiRepoCloneUrl }}
+{%- if values.scmProvider == 'gitea' %}
+webhook:
+  releaseEvent: create
+{%- endif %}

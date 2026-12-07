@@ -4,3 +4,7 @@ build:
   profile: ${{ values.buildProfile }}
   repository: ${{ values.componentRepoCloneUrl }}
   revision: ${{ values.sourceRevision }}
+{%- if values.scmProvider == 'gitea' %}
+  webhook:
+    releaseEvent: create
+{%- endif %}
