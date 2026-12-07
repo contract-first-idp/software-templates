@@ -127,10 +127,11 @@ directly:
 
 No chart writes back to Git.
 
-Domain and System repositories are inputs to Git-backed ApplicationSet generators. Their golden
-paths therefore add push webhooks to both the Argo CD server and ApplicationSet controller using
-the endpoints inherited from the PlatformTarget. Polling remains the fallback. API and Component
-Tekton webhooks remain separate, and leaf source repositories do not receive these GitOps hooks.
+Domain and System repositories are inputs to Git-backed ApplicationSet generators. Their GitHub
+golden paths add push webhooks to the Argo CD server and ApplicationSet controller using the
+PlatformTarget endpoints. With Gitea-compatible actions, the Argo CD server receives push webhooks
+and the ApplicationSet controller polls Git. API and Component repositories have separate Tekton
+webhooks for builds and releases.
 
 ## Git discovery contracts
 
@@ -204,7 +205,9 @@ flowchart TD
 ```
 
 An Argo CD Sync hook publishes the initial revision. Webhooks invoke the same Tekton Pipeline for
-later pushes and release tags. `info.version` is contract metadata; Git tags declare releases.
+later pushes and release tags. The successful `contract-git-version` PipelineRun result
+identifies the published commit. Git tags declare releases, and `info.version` describes the
+contract.
 
 Generated Components retrieve selected contracts from Apicurio:
 
@@ -232,9 +235,10 @@ environment-owned configuration: operators can supply the override above instead
 default. The platform does not automatically discover a runtime endpoint from catalog or contract
 metadata.
 
-Camel implementation skeletons use `missingOperation("mock")` (or the YAML DSL equivalent), so
-unimplemented OpenAPI operations return Camel's contract-shaped mock behavior while development is
-in progress.
+The Java DSL Quarkus provider scaffold generates explicit `direct:<operationId>` handlers from the
+selected Registry version. Each stub returns HTTP 501 until implemented. The runtime checks that
+each operation has a handler. The Quarkus YAML DSL and Spring Boot Camel scaffolds keep their
+existing Camel mock behavior while development is in progress.
 
 ## Component build, release, and promotion
 
@@ -335,9 +339,8 @@ the target supplies the platform repository, chart, router, and Schema Registry 
   append-only platform pull request and Argo CD reconciles it after review and merge.
 - **Unsigned lab webhooks:** EventListener signature verification is not yet implemented. Treat
   public webhook Routes as development or lab integrations.
-- **Promotion safeguards:** Cross-environment promotion refuses a target tag that already points to
-  another digest. Build-environment release materialization does not perform the same preflight
-  check, so human tags require external immutability policy.
+- **Promotion safeguards:** Build-environment release materialization and cross-environment
+  promotion both check for target tags that already point to a different digest.
 - **Platform-controlled implementations:** Resource declarations select a supported profile and
   chart path but cannot redirect Argo CD to an arbitrary repository or revision.
 - **Permissive AppProjects:** Generated projects currently organize ownership. Authorization

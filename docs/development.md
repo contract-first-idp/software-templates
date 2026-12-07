@@ -90,6 +90,10 @@ npm run --prefix test test:compatibility
 ```
 
 Compatibility checks are manual and are not run by repository-local CI for now.
+To test an unreleased chart candidate, point `PLATFORM_COMPONENTS_DIR` at a local copy of the
+Workshop platform with its generated target `catalog-info.yaml` and bootstrap manifests. Set the
+copy's developer-charts revision to the candidate commit and use a clean checkout of that commit
+for `DEVELOPER_CHARTS_DIR`.
 
 Use this whenever changing a generated Domain entrypoint, System discovery file, Component values,
 Resource values, or any chart value passed by a template.
